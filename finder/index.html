@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Story Finder</title>
+  <meta name="description" content="Find, pick and keep track of stories to record for the girls' Yoto players.">
+  <meta name="theme-color" content="#FBF6EE" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1C1815" media="(prefers-color-scheme: dark)">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main id="main" tabindex="-1"></main>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <nav id="tabs" aria-label="Main">
+    <a href="#/" data-tab="find"><span class="ico" aria-hidden="true">⌕</span>Find</a>
+    <a href="#/lists" data-tab="lists"><span class="ico" aria-hidden="true">☰</span>My lists</a>
+    <a href="#/add" data-tab="add"><span class="ico" aria-hidden="true">＋</span>Add story</a>
+    <a href="#/about" data-tab="about"><span class="ico" aria-hidden="true">ⓘ</span>About</a>
+  </nav>
+  <script src="library/classics.js"></script>
+  <script src="library/longer.js"></script>
+  <script src="library/more.js"></script>
+  <script src="library/french.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
