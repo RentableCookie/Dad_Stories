@@ -3,17 +3,20 @@
 //   stories: { id, title, text, textFr, ageFit, minutes, source, createdAt }
 //   takes:   { id, storyId, title, createdAt, updatedAt, status, sampleRate, totalSamples, marks:[{para, sample}], lastPara, ageFit, exported }
 //   chunks:  key [takeId, startSample] -> { takeId, start, pcm: ArrayBuffer (Int16 mono) }
+//   clean:   { takeId, pcm: ArrayBuffer (Int16 mono), stats } — the automatically cleaned-up version
 const DB = (() => {
   let dbp;
   function open() {
     if (dbp) return dbp;
     dbp = new Promise((resolve, reject) => {
-      const req = indexedDB.open('dad-records', 1);
+      const req = indexedDB.open('dad-records', 2);
       req.onupgradeneeded = () => {
         const db = req.result;
-        db.createObjectStore('stories', { keyPath: 'id' });
-        db.createObjectStore('takes', { keyPath: 'id' });
-        db.createObjectStore('chunks', { keyPath: ['takeId', 'start'] });
+        const have = n => db.objectStoreNames.contains(n);
+        if (!have('stories')) db.createObjectStore('stories', { keyPath: 'id' });
+        if (!have('takes')) db.createObjectStore('takes', { keyPath: 'id' });
+        if (!have('chunks')) db.createObjectStore('chunks', { keyPath: ['takeId', 'start'] });
+        if (!have('clean')) db.createObjectStore('clean', { keyPath: 'takeId' }); // cleaned-up audio: { takeId, pcm, stats }
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -64,9 +67,10 @@ const DB = (() => {
 
   async function deleteTake(id) {
     const db = await open();
-    const tx = db.transaction(['chunks', 'takes'], 'readwrite');
+    const tx = db.transaction(['chunks', 'takes', 'clean'], 'readwrite');
     tx.objectStore('chunks').delete(range(id));
     tx.objectStore('takes').delete(id);
+    tx.objectStore('clean').delete(id);
     await done(tx);
   }
 

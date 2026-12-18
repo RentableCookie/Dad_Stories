@@ -151,3 +151,27 @@ function fmtTime(sec) {
   const m = Math.floor(sec / 60), s = sec % 60;
   return m + ':' + String(s).padStart(2, '0');
 }
+
+// Runs the automatic cleanup in a background worker and saves the result.
+async function cleanTake(take, onProgress) {
+  await DB.recount(take);
+  const pcm = await loadPCM(take.id, take.totalSamples);
+  const res = await new Promise((resolve, reject) => {
+    const w = new Worker('cleanup-worker.js');
+    w.onmessage = e => {
+      const d = e.data;
+      if (d.progress != null) onProgress && onProgress(d.progress);
+      else if (d.error) { w.terminate(); reject(new Error(d.error)); }
+      else if (d.done) { w.terminate(); resolve(d); }
+    };
+    w.onerror = e => { w.terminate(); reject(new Error(e.message || 'cleanup failed')); };
+    w.postMessage({ pcm: pcm.buffer, rate: take.sampleRate }, [pcm.buffer]);
+  });
+  const rec = { takeId: take.id, pcm: res.pcm, stats: res.stats, at: Date.now() };
+  await DB.put('clean', rec);
+  return rec;
+}
+
+function pcmToWav(buf, rate) {
+  return new Blob([wavHeader(buf.byteLength / 2, rate), buf], { type: 'audio/wav' });
+}

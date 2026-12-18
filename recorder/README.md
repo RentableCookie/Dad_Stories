@@ -2,7 +2,7 @@
 
 A phone app for recording bedtime stories in Dad's own voice, then making audio files ready to upload by hand to a Yoto Make Your Own (MYO) card. The app never connects to Yoto.
 
-Status: **stage 1 of 3** (teleprompter, record, playback). Stage 2 adds cleanup and chapters; stage 3 adds Yoto export and the full library.
+Status: **stage 1 of 3** (teleprompter, record, playback) **plus automatic cleanup** from stage 2. Still to come: chapters (stage 2), Yoto export and the full library (stage 3).
 
 ## Plan
 
@@ -76,10 +76,17 @@ Ways in: Import tab → "Choose a story file"; Import tab → paste; or Android 
    ```
    → **Add these stories**. It appears under "My stories".
 
+## Automatic cleanup (runs on the phone when you tap Finished)
+
+`cleanup-worker.js`, in order: 80 Hz high-pass (hum, rumble) → spectral noise reduction learned from the quietest moments (steady fan/AC/hiss turned down by up to ~18 dB) → trim silence at both ends (keeps 0.35 s) → pauses over 2.5 s shortened to 1 s → volume leveling (slow, ±10 dB, so leaning away from the phone is evened out) → every story brought to the same speech loudness (−20 dBFS RMS) → look-ahead peak limiter at −1 dBFS. The original is kept; the playback screen has a Tidied up / Original switch.
+
+**Test:** record a minute with a fan on, speaking close to the phone for half and arm's length for the other half, with one long pause. Tap ✓ Finished. You'll see "Tidying up your recording…", then "Tidied up: 1:00 → 0:5x". Play "Tidied up": the fan is much quieter, both halves sound equally loud, and the long pause is short. Switch to "Original" to compare.
+
 ## Files
 
 - `index.html`, `styles.css`, `app.js`: screens and flow
 - `db.js`: on-phone storage (IndexedDB database `dad-records`; localStorage keys prefixed `recorder:`)
+- `cleanup-worker.js`: automatic cleanup
 - `audio.js`, `recorder-worklet.js`: recording, crash-safe chunk writes, playback, pause detection
 - `stories.js`: starter library (classic public-domain tales, retold)
 - `sw.js`, `manifest.webmanifest`: offline support, install, share target

@@ -108,6 +108,8 @@ routes.home = async () => {
   const takes = (await DB.all('takes')).sort((a, b) => b.updatedAt - a.updatedAt);
   const unfinished = takes.filter(t => t.status !== 'done');
   const done = takes.filter(t => t.status === 'done');
+  const cleanLen = {};
+  for (const t of done) { const c = await DB.get('clean', t.id); if (c) cleanLen[t.id] = c.stats.after; }
   $app.innerHTML = `<section class="screen">
     <div class="topbar"><h1>Dad Records</h1><button class="back" id="about" aria-label="About">ⓘ</button></div>
     ${unfinished.map(t => `<button class="card tap banner" data-resume="${t.id}">
@@ -117,7 +119,7 @@ routes.home = async () => {
     <h2>My recordings</h2>
     <div class="list">${done.length ? done.map(t => `<button class="card tap" data-play="${t.id}">
         <span class="t">${esc(t.title)}</span>
-        <span class="s">${fmtDate(t.createdAt)} · ${fmtTime(t.totalSamples / t.sampleRate)}</span></button>`).join('')
+        <span class="s">${fmtDate(t.createdAt)} · ${fmtTime(cleanLen[t.id] ?? t.totalSamples / t.sampleRate)}</span></button>`).join('')
       : '<p class="muted">Nothing recorded yet. Tap “Record a story” to start.</p>'}</div>
   </section>`;
   $app.querySelector('#new').onclick = () => go('pick');
@@ -137,7 +139,7 @@ async function resumeTake(id) {
   if (!choice) return;
   if (choice === 'continue') return go(`record/${take.storyId}/${take.id}`);
   if (choice === 'redo') { await cutToParagraph(take, take.lastPara || 0); return go(`record/${take.storyId}/${take.id}`); }
-  if (choice === 'finish') { take.status = 'done'; take.updatedAt = Date.now(); await DB.put('takes', take); return go('play/' + take.id); }
+  if (choice === 'finish') { take.status = 'done'; take.updatedAt = Date.now(); await DB.put('takes', take); return go('clean/' + take.id); }
   if (choice === 'delete') {
     const ok = await modal('Delete this recording?', 'This cannot be undone.', [{ label: 'Delete', value: true, cls: 'danger' }, { label: 'Keep it', value: false }]);
     if (ok) { await DB.deleteTake(take.id); toast('Deleted'); render(); }
@@ -404,7 +406,7 @@ routes.record = async (storyId, takeId) => {
     if (!take || !take.totalSamples) return;
     take.status = 'done'; take.updatedAt = Date.now();
     await DB.put('takes', take);
-    go('play/' + take.id);
+    go('clean/' + take.id);
   };
 
   $app.querySelector('#back').onclick = async () => {
@@ -440,17 +442,44 @@ routes.record = async (storyId, takeId) => {
   raf = requestAnimationFrame(frame);
 };
 
+// ---------- automatic cleanup ----------
+routes.clean = async takeId => {
+  const take = await DB.get('takes', takeId);
+  if (!take) return go('home', true);
+  $app.innerHTML = `<section class="screen">
+    <div class="topbar"><h1>${esc(take.title)}</h1></div>
+    <div class="card"><p class="t"><b>Tidying up your recording…</b></p>
+      <p class="muted">Removing background hum and hiss, evening out the volume, and shortening long pauses. This stays on your phone.</p>
+      <div class="meter" style="height:14px;margin-top:14px"><i id="bar"></i></div></div>
+  </section>`;
+  const bar = $app.querySelector('#bar');
+  let alive = true; leaveHook = async () => { alive = false; };
+  try {
+    await cleanTake(take, p => { bar.style.width = Math.round(p * 100) + '%'; });
+  } catch (e) {
+    console.error(e);
+    if (alive) await modal('Could not tidy up this recording', 'Your original recording is safe. You can play it as it is.', [{ label: 'OK', value: 1 }]);
+  }
+  if (alive) go('play/' + take.id, true);
+};
+
 // ---------- playback ----------
 routes.play = async takeId => {
   const take = await DB.get('takes', takeId);
   if (!take) return go('home', true);
+  const clean = await DB.get('clean', takeId);
+  if (!clean && take.status === 'done') return go('clean/' + takeId, true);
+  const st = clean && clean.stats;
   $app.innerHTML = `<section class="screen">
     <div class="topbar"><button class="back" id="back" aria-label="Back">←</button><h1>${esc(take.title)}</h1></div>
-    <p class="muted">Recorded ${fmtDate(take.createdAt)} · <span id="dur">${fmtTime(take.totalSamples / take.sampleRate)}</span></p>
+    <p class="muted">Recorded ${fmtDate(take.createdAt)}</p>
+    ${st ? `<div class="card"><p><b>Tidied up</b>: ${fmtTime(st.before)} → ${fmtTime(st.after)}</p>
+      <p class="muted">Background noise turned down, volume evened out${st.pausesShortened ? `, ${st.pausesShortened} long ${st.pausesShortened === 1 ? 'pause' : 'pauses'} shortened` : ''}.</p></div>
+      <div class="tabs"><button data-v="clean" class="on">Tidied up</button><button data-v="orig">Original</button></div>` : ''}
     <div class="player">
       <button class="bigplay" id="pp">Loading…</button>
       <input type="range" class="progress" id="seek" min="0" max="1000" value="0">
-      <div class="times"><span id="cur">0:00</span><span id="tot">${fmtTime(take.totalSamples / take.sampleRate)}</span></div>
+      <div class="times"><span id="cur">0:00</span><span id="tot"></span></div>
       <div class="row"><button class="big secondary" id="b10">⟲ 10 sec</button><button class="big secondary" id="f10">10 sec ⟳</button></div>
     </div>
     <h2>Not happy with it?</h2>
@@ -458,11 +487,19 @@ routes.play = async takeId => {
     <button class="big danger" id="del">Delete this recording</button>
   </section>`;
   const audio = new Audio();
-  const url = URL.createObjectURL(await takeToWav(take));
-  audio.src = url;
-  const pp = $app.querySelector('#pp'), seek = $app.querySelector('#seek'), curEl = $app.querySelector('#cur');
+  const origUrl = URL.createObjectURL(await takeToWav(take));
+  const cleanUrl = clean ? URL.createObjectURL(pcmToWav(clean.pcm, take.sampleRate)) : null;
+  const pp = $app.querySelector('#pp'), seek = $app.querySelector('#seek'), curEl = $app.querySelector('#cur'), totEl = $app.querySelector('#tot');
+  const use = v => {
+    audio.pause(); audio.src = v === 'orig' || !cleanUrl ? origUrl : cleanUrl;
+    $app.querySelectorAll('[data-v]').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+    seek.value = 0; curEl.textContent = '0:00';
+  };
+  $app.querySelectorAll('[data-v]').forEach(b => b.onclick = () => use(b.dataset.v));
+  use('clean');
   const label = () => { pp.textContent = audio.paused ? '▶ Play' : '❚❚ Pause'; };
   audio.oncanplay = label; audio.onplay = label; audio.onpause = label; audio.onended = label;
+  audio.onloadedmetadata = () => { totEl.textContent = fmtTime(audio.duration); };
   audio.ontimeupdate = () => { curEl.textContent = fmtTime(audio.currentTime); if (audio.duration) seek.value = Math.round(1000 * audio.currentTime / audio.duration); };
   seek.oninput = () => { if (audio.duration) audio.currentTime = audio.duration * seek.value / 1000; };
   pp.onclick = () => audio.paused ? audio.play() : audio.pause();
@@ -477,7 +514,7 @@ routes.play = async takeId => {
     const ok = await modal('Delete this recording?', 'This cannot be undone.', [{ label: 'Delete', value: true, cls: 'danger' }, { label: 'Keep it', value: false }]);
     if (ok) { await DB.deleteTake(take.id); toast('Deleted'); go('home'); }
   };
-  leaveHook = async () => { audio.pause(); URL.revokeObjectURL(url); };
+  leaveHook = async () => { audio.pause(); URL.revokeObjectURL(origUrl); cleanUrl && URL.revokeObjectURL(cleanUrl); };
 };
 
 // ---------- about ----------
@@ -493,11 +530,18 @@ routes.about = async () => {
   $app.querySelector('#back').onclick = () => go('home');
 };
 
-const APP_VERSION = '0.1 (stage 1)';
+const APP_VERSION = '0.2 (stage 1 + automatic cleanup)';
 
 // ---------- start ----------
 (async () => {
-  if ('serviceWorker' in navigator) { try { await navigator.serviceWorker.register('sw.js'); } catch (e) { console.warn(e); } }
+  if ('serviceWorker' in navigator) {
+    const hadController = !!navigator.serviceWorker.controller;
+    // When an update arrives, switch to it right away unless a recording screen is open.
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController && !location.hash.startsWith('#record')) location.reload();
+    });
+    try { await navigator.serviceWorker.register('sw.js'); } catch (e) { console.warn(e); }
+  }
   try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch {}
   render();
 })();
